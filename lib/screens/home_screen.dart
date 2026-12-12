@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../models/outfit.dart';
 import '../services/product_service.dart';
+import '../services/location_service.dart';
+import '../services/weather_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/outfit_card.dart';
 import 'product_details_screen.dart';
@@ -28,12 +30,52 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   late Stream<List<Outfit>> _productsStream;
+
   int _shuffleSeed = DateTime.now().microsecondsSinceEpoch;
+
+  Map<String, dynamic>? _weather;
+  bool _weatherLoading = true;
+  String? _weatherError;
 
   @override
   void initState() {
     super.initState();
+
     _productsStream = ProductService.instance.watchProducts();
+
+    _loadWeather();
+  }
+
+  Future<void> _loadWeather() async {
+    if (!mounted) return;
+
+    setState(() {
+      _weatherLoading = true;
+      _weatherError = null;
+    });
+
+    try {
+      final position = await LocationService.getCurrentLocation();
+
+      final weather = await WeatherService.fetchWeather(
+        latitude: position.latitude,
+        longitude: position.longitude,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _weather = weather;
+        _weatherLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+
+      setState(() {
+        _weatherError = error.toString();
+        _weatherLoading = false;
+      });
+    }
   }
 
   Future<void> _refreshProducts() async {
@@ -41,11 +83,14 @@ class _HomeScreenState extends State<HomeScreen> {
       _shuffleSeed = DateTime.now().microsecondsSinceEpoch;
       _productsStream = ProductService.instance.watchProducts();
     });
-    await Future<void>.delayed(const Duration(milliseconds: 500));
+
+    await Future.wait([
+      _loadWeather(),
+      Future<void>.delayed(const Duration(milliseconds: 500)),
+    ]);
   }
 
   // Shuffle products inside each brand, then interleave brands.
-  // This prevents one brand from dominating the first products shown.
   List<Outfit> _mixBrands(List<Outfit> products) {
     final random = Random(_shuffleSeed);
     final groups = <String, List<Outfit>>{};
@@ -92,14 +137,211 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildWeatherSection() {
+    if (_weatherLoading) {
+      return Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: AppColors.white,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: const Row(
+          children: [
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppColors.plum,
+              ),
+            ),
+            SizedBox(width: 12),
+            Text(
+              'Getting your local weather...',
+              style: TextStyle(color: AppColors.muted, fontSize: 12),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_weatherError != null || _weather == null) {
+      return Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: AppColors.white,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.cloud_off_outlined,
+              color: AppColors.muted,
+              size: 25,
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Weather is currently unavailable.',
+                style: TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            ),
+            TextButton(
+              onPressed: _loadWeather,
+              child: const Text(
+                'Retry',
+                style: TextStyle(color: AppColors.plum),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final current = _weather!['current'] as Map<String, dynamic>;
+
+    final temperature = current['temperature'];
+    final feelsLike = current['feels_like'];
+    final humidity = current['humidity'];
+    final windSpeed = current['wind_speed'];
+
+    return Container(
+      padding: const EdgeInsets.all(17),
+      decoration: BoxDecoration(
+        color: AppColors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.plum.withValues(alpha: 0.12)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.location_on_outlined,
+                color: AppColors.plum,
+                size: 17,
+              ),
+              const SizedBox(width: 5),
+              const Expanded(
+                child: Text(
+                  'LIVE WEATHER',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1,
+                    color: AppColors.plum,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: _loadWeather,
+                tooltip: 'Refresh weather',
+                icon: const Icon(
+                  Icons.refresh_rounded,
+                  color: AppColors.muted,
+                  size: 19,
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              const Icon(
+                Icons.wb_cloudy_outlined,
+                color: AppColors.plum,
+                size: 38,
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${temperature ?? '--'}°C',
+                      style: const TextStyle(
+                        color: AppColors.ink,
+                        fontSize: 27,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    Text(
+                      'Feels like ${feelsLike ?? '--'}°C',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1),
+          const SizedBox(height: 13),
+          Row(
+            children: [
+              Expanded(
+                child: _weatherDetail(
+                  Icons.water_drop_outlined,
+                  'Humidity',
+                  '${humidity ?? '--'}%',
+                ),
+              ),
+              Expanded(
+                child: _weatherDetail(
+                  Icons.air_rounded,
+                  'Wind',
+                  '${windSpeed ?? '--'} km/h',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _weatherDetail(IconData icon, String label, String value) {
+    return Row(
+      children: [
+        Icon(icon, size: 18, color: AppColors.plum),
+        const SizedBox(width: 7),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(color: AppColors.muted, fontSize: 10),
+            ),
+            Text(
+              value,
+              style: const TextStyle(
+                color: AppColors.ink,
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
+
     final columns = width >= 1150
         ? 4
         : width >= 760
         ? 3
         : 2;
+
     final ratio = width >= 1150
         ? 0.76
         : width >= 760
@@ -131,6 +373,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
 
         final mixedProducts = _mixBrands(snapshot.data ?? const <Outfit>[]);
+
         final homeProducts = mixedProducts.take(16).toList();
 
         return SafeArea(
@@ -244,6 +487,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
+
+                // Live weather section
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  sliver: SliverToBoxAdapter(child: _buildWeatherSection()),
+                ),
+
                 if (homeProducts.isEmpty)
                   SliverFillRemaining(
                     hasScrollBody: false,

@@ -40,6 +40,8 @@ dependencies:
   cloud_firestore: ^7.0.0
   firebase_storage: ^14.0.1
   url_launcher: ^6.3.2
+  http: ^1.7.0
+  geolocator: ^14.2.0
 
 dev_dependencies:
   flutter_test:

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "694977171520",
+    "project_id": "mysa-fashion-app",
+    "storage_bucket": "mysa-fashion-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:694977171520:android:e5fd59b94ea2a99228cfa5",
+        "android_client_info": {
+          "package_name": "com.example.ai_tryon_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAWPM_j2hPPx0OBSUpZclLdSXQMXzc5Stk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

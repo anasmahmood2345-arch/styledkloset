@@ -1,0 +1,14 @@
+
+{
+  "name": "styledkloset-firestore-importer",
+  "private": true,
+  "scripts": {
+    "import": "node import_products.cjs",
+    "import:outfitters": "node import_outfitters.cjs",
+    "import:nishat": "node import_nishat.cjs",
+    "import:gulahmed": "node import_gul_ahmed.cjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  }
+}

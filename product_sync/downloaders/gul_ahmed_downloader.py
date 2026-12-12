@@ -1,83 +1,295 @@
 
 import json
+import re
 import time
 from pathlib import Path
 
 import requests
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DATA_FOLDER = PROJECT_ROOT / "product_sync" / "data"
+# ==================================================
+# CONFIGURATION
+# ==================================================
 
-PAGES_FOLDER = DATA_FOLDER / "gul_ahmed_pages"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+DATA_FOLDER = PROJECT_ROOT / "product_sync" / "data"
+PAGES_FOLDER = DATA_FOLDER / "gul_ahmed_graphql_pages"
+
 OUTPUT_FILE = DATA_FOLDER / "gul_ahmed_full_catalogue_v2.json"
 
-API_URL = "https://www.gulahmedshop.com/products.json"
+SHOP_DOMAIN = "uk-gulahmedshop-com.myshopify.com"
+API_VERSION = "2026-10"
 
-PER_PAGE = 250
-LAST_PAGE = 30
-MAX_RETRIES = 6
+API_URL = f"https://{SHOP_DOMAIN}/api/{API_VERSION}/graphql.json"
 
-HEADERS = {"User-Agent": "Mozilla/5.0"}
+PRODUCTS_PER_PAGE = 50
+MAX_RETRIES = 5
+
+HEADERS = {
+    "Content-Type": "application/json",
+    "User-Agent": "StyledKloset-ProductSync/1.0",
+}
 
 
-def save_page(page, products):
-    PAGES_FOLDER.mkdir(parents=True, exist_ok=True)
+# ==================================================
+# GRAPHQL QUERY
+# ==================================================
 
-    output = PAGES_FOLDER / f"page_{page}.json"
-    temporary = PAGES_FOLDER / f"page_{page}.tmp"
+QUERY = """
+query GetProducts($first: Int!, $after: String) {
+  products(first: $first, after: $after) {
+    edges {
+      cursor
+      node {
+        id
+        title
+        handle
+        descriptionHtml
+        productType
+        vendor
+        tags
 
-    content = json.dumps(
-        products,
-        ensure_ascii=False
-    ).encode("utf-8")
+        images(first: 100) {
+          edges {
+            node {
+              url
+              altText
+            }
+          }
+        }
 
-    # Validate before saving.
-    json.loads(content.decode("utf-8"))
+        variants(first: 100) {
+          edges {
+            node {
+              id
+              title
+              sku
+              availableForSale
 
-    with open(temporary, "wb") as file:
-        file.write(content)
-        file.flush()
+              price {
+                amount
+                currencyCode
+              }
 
-    # Verify the saved temporary file.
-    with open(temporary, "rb") as file:
-        saved_data = json.load(file)
+              compareAtPrice {
+                amount
+                currencyCode
+              }
 
-    if len(saved_data) != len(products):
-        raise ValueError(f"Page {page} verification failed.")
+              selectedOptions {
+                name
+                value
+              }
+            }
+          }
+        }
+
+        options {
+          name
+          values
+        }
+      }
+    }
+
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}
+"""
+
+
+# ==================================================
+# ID CONVERSION
+# ==================================================
+
+def extract_numeric_id(gid):
+
+    if not gid:
+        return ""
+
+    match = re.search(r"/(\d+)$", gid)
+
+    return match.group(1) if match else gid
+
+
+# ==================================================
+# CONVERT GRAPHQL PRODUCT
+# ==================================================
+
+def convert_product(node):
+
+    product_id = extract_numeric_id(node.get("id"))
+
+    images = []
+
+    image_edges = (
+        node.get("images", {}).get("edges", [])
+    )
+
+    for position, edge in enumerate(image_edges, start=1):
+
+        image = edge.get("node", {})
+        url = image.get("url", "")
+
+        if url:
+            images.append({
+                "id": "",
+                "src": url,
+                "position": position,
+                "alt": image.get("altText") or "",
+            })
+
+    variants = []
+
+    variant_edges = (
+        node.get("variants", {}).get("edges", [])
+    )
+
+    for edge in variant_edges:
+
+        variant = edge.get("node", {})
+
+        price = variant.get("price") or {}
+        compare_price = variant.get("compareAtPrice") or {}
+
+        variants.append({
+            "id": extract_numeric_id(variant.get("id")),
+            "title": variant.get("title", ""),
+            "sku": variant.get("sku") or "",
+            "available": variant.get("availableForSale", False),
+            "price": price.get("amount", "0"),
+            "compare_at_price": compare_price.get("amount", ""),
+            "currency": price.get("currencyCode", ""),
+            "option_values": variant.get("selectedOptions", []),
+        })
+
+    options = []
+
+    for option in node.get("options", []):
+
+        options.append({
+            "name": option.get("name", ""),
+            "values": option.get("values", []),
+        })
+
+    return {
+        "id": product_id,
+        "title": node.get("title", ""),
+        "handle": node.get("handle", ""),
+        "body_html": node.get("descriptionHtml", ""),
+        "product_type": node.get("productType", ""),
+        "vendor": node.get("vendor", ""),
+        "tags": node.get("tags", []),
+        "images": images,
+        "variants": variants,
+        "options": options,
+    }
+
+
+# ==================================================
+# SAVE AND VERIFY PAGE
+# ==================================================
+
+def save_page(page_number, products, page_info):
+
+    PAGES_FOLDER.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    output = PAGES_FOLDER / f"page_{page_number}.json"
+    temporary = output.with_suffix(".tmp")
+
+    data = {
+        "products": products,
+        "page_info": page_info,
+    }
+
+    with open(temporary, "w", encoding="utf-8") as file:
+
+        json.dump(
+            data,
+            file,
+            ensure_ascii=False
+        )
+
+    with open(temporary, "r", encoding="utf-8") as file:
+        verified = json.load(file)
+
+    if len(verified["products"]) != len(products):
+        raise ValueError(
+            f"Page {page_number} verification failed."
+        )
 
     temporary.replace(output)
 
 
-def load_page(page):
-    path = PAGES_FOLDER / f"page_{page}.json"
+def load_page(page_number):
+
+    path = PAGES_FOLDER / f"page_{page_number}.json"
 
     if not path.exists():
         return None
 
     try:
+
         with open(path, "r", encoding="utf-8") as file:
-            products = json.load(file)
+            data = json.load(file)
+
+        products = data["products"]
+        page_info = data["page_info"]
 
         if not isinstance(products, list):
             return None
 
-        print(f"Page {page} already saved: {len(products)} products")
-        return products
+        if not isinstance(page_info, dict):
+            return None
 
-    except (json.JSONDecodeError, OSError):
-        print(f"Page {page} is damaged. Downloading again.")
+        if not products:
+            return None
+
+        print(
+            f"Page {page_number} already saved: "
+            f"{len(products)} products"
+        )
+
+        return data
+
+    except (OSError, ValueError, KeyError, json.JSONDecodeError):
+
+        print(
+            f"Page {page_number} is damaged. "
+            "Downloading again."
+        )
+
         return None
 
 
-def download_page(session, page):
+# ==================================================
+# GRAPHQL REQUEST
+# ==================================================
+
+def fetch_page(session, cursor):
+
+    payload = {
+        "query": QUERY,
+        "variables": {
+            "first": PRODUCTS_PER_PAGE,
+            "after": cursor,
+        },
+    }
+
     for attempt in range(1, MAX_RETRIES + 1):
+
         try:
-            response = session.get(
+
+            response = session.post(
                 API_URL,
-                params={"limit": PER_PAGE, "page": page},
-                headers=HEADERS,
-                timeout=60
+                json=payload,
+                timeout=90
             )
 
             if response.status_code == 429 or response.status_code >= 500:
@@ -87,92 +299,72 @@ def download_page(session, page):
 
             response.raise_for_status()
 
-            data = response.json()
-            products = data.get("products", [])
+            result = response.json()
 
-            if not isinstance(products, list):
-                raise ValueError("Unexpected API response.")
+            if result.get("errors"):
+                raise RuntimeError(
+                    f"GraphQL errors: {result['errors']}"
+                )
 
-            return products
+            data = result.get("data")
 
-        except (requests.RequestException, ValueError) as error:
+            if not data or not data.get("products"):
+                raise ValueError(
+                    "Unexpected GraphQL response."
+                )
+
+            return data["products"]
+
+        except (
+            requests.RequestException,
+            ValueError,
+            RuntimeError
+        ) as error:
+
             print(
-                f"Page {page}, attempt {attempt}/{MAX_RETRIES}: {error}"
+                f"Attempt {attempt}/{MAX_RETRIES} failed: "
+                f"{error}"
             )
 
             if attempt == MAX_RETRIES:
                 raise
 
             wait = min(10 * attempt, 60)
+
             print(f"Waiting {wait} seconds...")
             time.sleep(wait)
 
 
-def main():
-    PAGES_FOLDER.mkdir(parents=True, exist_ok=True)
+# ==================================================
+# FINAL CATALOGUE
+# ==================================================
 
-    session = requests.Session()
-
-    print("=" * 60)
-    print("GUL AHMED - SAFE PAGE-BY-PAGE DOWNLOAD")
-    print("=" * 60)
-
-    for page in range(1, LAST_PAGE + 1):
-        existing = load_page(page)
-
-        if existing is not None:
-            continue
-
-        print(f"\nDownloading page {page}...")
-
-        products = download_page(session, page)
-
-        if not products:
-            raise RuntimeError(
-                f"Unexpected empty page {page}. Download stopped."
-            )
-
-        save_page(page, products)
-
-        print(f"Saved and verified: {len(products)} products")
-
-        time.sleep(2)
-
-    print("\nChecking final page boundary...")
-
-    page_31 = load_page(31)
-
-    if page_31 is None:
-        page_31 = download_page(session, 31)
-        save_page(31, page_31)
-
-    if page_31:
-        raise RuntimeError(
-            "Page 31 contains products. Update LAST_PAGE before combining."
-        )
+def combine_pages():
 
     all_products = []
     seen_ids = set()
-    duplicate_count = 0
-    page_counts = {}
 
-    for page in range(1, LAST_PAGE + 1):
-        path = PAGES_FOLDER / f"page_{page}.json"
+    duplicate_count = 0
+    page_number = 1
+
+    while True:
+
+        path = PAGES_FOLDER / f"page_{page_number}.json"
+
+        if not path.exists():
+            break
 
         with open(path, "r", encoding="utf-8") as file:
-            products = json.load(file)
+            data = json.load(file)
 
-        page_counts[page] = len(products)
+        for product in data["products"]:
 
-        for product in products:
-            product_id = product.get("id")
+            product_id = str(product.get("id", ""))
 
-            if product_id is None:
+            if not product_id:
                 raise ValueError(
-                    f"Product without ID found on page {page}."
+                    f"Product without ID on page {page_number}."
                 )
-
-            product_id = str(product_id)
 
             if product_id in seen_ids:
                 duplicate_count += 1
@@ -181,35 +373,143 @@ def main():
             seen_ids.add(product_id)
             all_products.append(product)
 
+        has_next = data["page_info"]["hasNextPage"]
+
+        if not has_next:
+            break
+
+        page_number += 1
+
+    if not all_products:
+        raise RuntimeError(
+            "No products were collected."
+        )
+
     result = {
         "brand": "Gul Ahmed",
         "total_products": len(all_products),
-        "products": all_products
+        "products": all_products,
     }
 
-    temporary_output = OUTPUT_FILE.with_suffix(".tmp")
+    temporary = OUTPUT_FILE.with_suffix(".tmp")
 
-    with open(temporary_output, "w", encoding="utf-8") as file:
-        json.dump(result, file, ensure_ascii=False)
+    with open(temporary, "w", encoding="utf-8") as file:
 
-    # Verify the complete output before finalizing it.
-    with open(temporary_output, "r", encoding="utf-8") as file:
+        json.dump(
+            result,
+            file,
+            ensure_ascii=False,
+            indent=2
+        )
+
+    with open(temporary, "r", encoding="utf-8") as file:
         verified = json.load(file)
 
     if len(verified["products"]) != len(all_products):
-        raise ValueError("Final catalogue verification failed.")
+        raise ValueError(
+            "Final catalogue verification failed."
+        )
 
-    temporary_output.replace(OUTPUT_FILE)
+    temporary.replace(OUTPUT_FILE)
 
     print("\n" + "=" * 60)
-    print("GUL AHMED DOWNLOAD COMPLETED")
+    print("GUL AHMED GRAPHQL DOWNLOAD COMPLETED")
     print("=" * 60)
-    print("Products across pages:", sum(page_counts.values()))
+
     print("Unique products:", len(all_products))
     print("Duplicate IDs:", duplicate_count)
-    print("Page counts:", page_counts)
-    print("Page 31:", len(page_31))
-    print("Verified output:", OUTPUT_FILE)
+    print("Pages downloaded:", page_number)
+    print("Output:", OUTPUT_FILE)
+
+
+# ==================================================
+# MAIN
+# ==================================================
+
+def main():
+
+    DATA_FOLDER.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    PAGES_FOLDER.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    session = requests.Session()
+    session.headers.update(HEADERS)
+
+    print("=" * 60)
+    print("GUL AHMED - SHOPIFY GRAPHQL DOWNLOADER")
+    print("=" * 60)
+
+    cursor = None
+    page_number = 1
+
+    while True:
+
+        existing = load_page(page_number)
+
+        if existing is not None:
+
+            page_info = existing["page_info"]
+
+        else:
+
+            print(
+                f"\nDownloading GraphQL page {page_number}..."
+            )
+
+            response = fetch_page(session, cursor)
+
+            edges = response.get("edges", [])
+
+            products = [
+                convert_product(edge["node"])
+                for edge in edges
+            ]
+
+            page_info = response.get("pageInfo", {})
+
+            if not products:
+                raise RuntimeError(
+                    f"Unexpected empty page {page_number}."
+                )
+
+            if not page_info.get("endCursor"):
+                raise RuntimeError(
+                    "Missing pagination cursor."
+                )
+
+            save_page(
+                page_number,
+                products,
+                page_info
+            )
+
+            print(
+                f"Saved and verified: {len(products)} products"
+            )
+
+            time.sleep(1)
+
+        if not page_info.get("hasNextPage"):
+            break
+
+        cursor = page_info.get("endCursor")
+
+        if not cursor:
+            raise RuntimeError(
+                "Pagination cursor missing."
+            )
+
+        page_number += 1
+
+    combine_pages()
+
+    session.close()
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ const path = require('path');
 const admin = require('firebase-admin');
 
 const projectId = 'mysa-fashion-app';
+
 const source = path.join(
   __dirname,
   '..',
@@ -11,6 +12,7 @@ const source = path.join(
 );
 
 const collectionName = 'products';
+
 const READ_CHUNK_SIZE = 300;
 const WRITE_BATCH_SIZE = 450;
 
@@ -51,16 +53,16 @@ if (!Array.isArray(products) || products.length === 0) {
 // ---------------------------------------------
 
 const seenIds = new Set();
+let missingImageCount = 0;
 
-for (const product of products) {
+for (let index = 0; index < products.length; index++) {
+  const product = products[index];
   const id = String(product.id || '').trim();
 
   if (!id || !id.startsWith('outfitters_')) {
-    throw new Error(`Invalid Outfitters product ID: ${id}`);
-  }
-
-  if (!product.name || !product.product_url) {
-    throw new Error(`Missing essential product data: ${id}`);
+    throw new Error(
+      `Invalid Outfitters product ID at row ${index + 1}`
+    );
   }
 
   if (seenIds.has(id)) {
@@ -68,7 +70,46 @@ for (const product of products) {
   }
 
   seenIds.add(id);
+
+  if (
+    typeof product.name !== 'string' ||
+    !product.name.trim()
+  ) {
+    throw new Error(`Missing product name: ${id}`);
+  }
+
+  if (
+    typeof product.product_url !== 'string' ||
+    !product.product_url.trim()
+  ) {
+    throw new Error(`Missing product URL: ${id}`);
+  }
+
+  // Missing images are allowed.
+  // Flutter displays a neutral placeholder for these products.
+  if (
+    typeof product.image_url !== 'string' ||
+    !product.image_url.trim()
+  ) {
+    missingImageCount++;
+  }
+
+  if (
+    typeof product.price_pkr !== 'number' ||
+    !Number.isFinite(product.price_pkr) ||
+    product.price_pkr <= 0
+  ) {
+    throw new Error(`Invalid product price: ${id}`);
+  }
+
+  if (product.brand !== 'Outfitters') {
+    throw new Error(`Incorrect brand: ${id}`);
+  }
 }
+
+console.log(`Validated products: ${products.length}`);
+console.log('Duplicate IDs: 0');
+console.log(`Products without images: ${missingImageCount}`);
 
 // ---------------------------------------------
 // 4. Compare product data safely
@@ -210,6 +251,7 @@ async function main() {
   console.log(`Updated products: ${updatedCount}`);
   console.log(`Unchanged products: ${unchangedCount}`);
   console.log(`Total Firestore writes: ${totalWrites}`);
+  console.log(`Products without images: ${missingImageCount}`);
 
   console.log(`Project: ${projectId}`);
   console.log(`Collection: ${collectionName}`);

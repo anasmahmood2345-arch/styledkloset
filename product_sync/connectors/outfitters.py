@@ -7,6 +7,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_FOLDER = PROJECT_ROOT / "scripts"
+NORMALIZER = PROJECT_ROOT / "product_sync" / "normalizers" / "outfitters_normalizer.py"
 
 NPM_COMMAND = "npm.cmd" if os.name == "nt" else "npm"
 
@@ -35,13 +36,13 @@ def sync_outfitters():
         "STEP 1: Downloading Outfitters products",
     )
 
-    # STEP 2: Convert products into Firestore format
+    # STEP 2: Normalize products into Firestore format
     run_command(
         [
             sys.executable,
-            str(PROJECT_ROOT / "convert_outfitters_api.py"),
+            str(NORMALIZER),
         ],
-        "STEP 2: Converting products into Firestore format",
+        "STEP 2: Normalizing Outfitters products",
     )
 
     # STEP 3: Import new and updated products into Firebase

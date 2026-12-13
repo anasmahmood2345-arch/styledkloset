@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.routes.weather import router as weather_router
+from app.routes.recommendations import router as recommendations_router
 
 
 app = FastAPI(
@@ -21,6 +22,7 @@ app.add_middleware(
 )
 
 app.include_router(weather_router)
+app.include_router(recommendations_router)
 
 
 @app.get("/")
